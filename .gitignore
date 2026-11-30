@@ -1,0 +1,6 @@
+*.pdf
+*.tif
+/pkg/
+/src/
+*.pkg.tar.*
+/.omc/

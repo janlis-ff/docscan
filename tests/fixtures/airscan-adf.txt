@@ -1,0 +1,11 @@
+All options specific to device `airscan:e0:Brother MFC-L2710DW':
+  Standard:
+    --resolution 75|100|150|200|300|600dpi [300]
+        Sets the resolution of the scanned image.
+    --mode Color|Gray|Lineart [Color]
+        Selects the scan mode (e.g., lineart, monochrome, or color).
+    --source Flatbed|ADF|ADF Duplex [Flatbed]
+        Selects the scan source (such as a document-feeder).
+  Geometry:
+    -l 0..215.9mm [0]
+    -t 0..355.6mm [0]

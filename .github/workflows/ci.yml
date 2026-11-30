@@ -1,0 +1,55 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: ShellCheck
+        run: shellcheck -x docscan install.sh tests/e2e.sh tests/distro-matrix.sh completions/docscan.bash
+
+  distro:
+    name: ${{ matrix.image }}
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - ubuntu:24.04
+          - debian:stable
+          - fedora:latest
+          - archlinux:latest
+          - opensuse/tumbleweed
+          - alpine:latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unit + end-to-end tests in ${{ matrix.image }}
+        run: tests/distro-matrix.sh "${{ matrix.image }}"
+
+  macos:
+    runs-on: macos-latest
+    continue-on-error: true   # best effort: macOS is not the main target
+    steps:
+      - uses: actions/checkout@v4
+      - run: brew install bash bats-core sane-backends libtiff
+      - run: bash docscan --doctor
+      - run: bats tests/docscan.bats
+      - run: bash tests/e2e.sh
+
+  install:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: install.sh into a temporary prefix
+        run: |
+          ./install.sh --prefix "$RUNNER_TEMP/p" -y
+          "$RUNNER_TEMP/p/bin/docscan" --version
+          test -f "$RUNNER_TEMP/p/share/man/man1/docscan.1"
+          ./install.sh --prefix "$RUNNER_TEMP/p" --uninstall
+          test ! -e "$RUNNER_TEMP/p/bin/docscan"

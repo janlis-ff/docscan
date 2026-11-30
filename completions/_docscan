@@ -1,0 +1,26 @@
+#compdef docscan
+# zsh completion for docscan
+
+_docscan_devices() {
+    local -a devs
+    devs=(${(f)"$(docscan --list 2>/dev/null | sed 's/:/\\:/g; s/\t/:/')"})
+    _describe 'scanner' devs
+}
+
+_arguments -s \
+    '(-d --device)'{-d,--device}'[SANE device]:device:_docscan_devices' \
+    '(-m --mode)'{-m,--mode}'[start scan mode]:mode:(Color Gray Lineart)' \
+    '(-r --resolution)'{-r,--resolution}'[start resolution in dpi]:dpi:(75 100 150 200 300 600 1200)' \
+    '(-s --source)'{-s,--source}'[start source]:source:(Flatbed ADF)' \
+    '(-o --output-dir)'{-o,--output-dir}'[default folder for PDFs]:directory:_files -/' \
+    '(-q --jpeg-quality)'{-q,--jpeg-quality}'[JPEG quality, 0 = lossless]:quality:(0 60 75 85 95)' \
+    '(--no-ocr)--ocr[make the PDF searchable]' \
+    '(--ocr)--no-ocr[no OCR]' \
+    '--ocr-lang[tesseract languages]:languages:' \
+    '--lang[interface language]:language:(en pl)' \
+    '--demo[simulated scanner, no hardware needed]' \
+    '(-L --list)'{-L,--list}'[list scanners]' \
+    '--doctor[check dependencies and scanners]' \
+    '--deps-command[print the dependency install command]' \
+    '(-h --help)'{-h,--help}'[show help]' \
+    '(-V --version)'{-V,--version}'[show version]'

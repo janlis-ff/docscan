@@ -1,0 +1,21 @@
+# Maintainer: Jan Lis <https://github.com/janlis-ff>
+pkgname=docscan
+pkgver=1.0.0
+pkgrel=1
+pkgdesc="Scan paper to PDF from the terminal: animated TUI, mouse, document feeder, OCR"
+arch=('any')
+url="https://github.com/janlis-ff/docscan"
+license=('MIT')
+depends=('bash>=5' 'sane' 'libtiff')
+optdepends=('ocrmypdf: searchable PDFs (OCR)'
+            'tesseract-data-eng: English OCR'
+            'sane-airscan: driverless network scanners'
+            'img2pdf: alternative PDF backend')
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')  # replace with the real checksum after tagging: updpkgsums
+
+package() {
+    cd "$pkgname-$pkgver"
+    make DESTDIR="$pkgdir" PREFIX=/usr install
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

@@ -1,0 +1,1524 @@
+#!/usr/bin/env bash
+# docscan — scan paper to PDF from the terminal: animated scanner, live progress,
+# mouse support, automatic document feeder, optional OCR.
+#
+# https://github.com/janlis-ff/docscan · MIT License
+#
+# Requires bash 5+, scanimage (SANE) and one PDF backend:
+#   tiffcp + tiff2pdf (libtiff tools, preferred) · img2pdf · ImageMagick
+# Optional: ocrmypdf (searchable PDFs).
+#
+# Run `docscan --help` for options, `docscan --doctor` to check your system.
+
+if [ -z "${BASH_VERSINFO:-}" ] || [ "${BASH_VERSINFO[0]}" -lt 5 ]; then
+    echo "docscan needs bash 5 or newer (found: ${BASH_VERSION:-not bash})." >&2
+    echo "On macOS: brew install bash" >&2
+    exit 1
+fi
+
+set -uo pipefail
+
+DOCSCAN_VERSION=1.0.0
+
+# ======================================================================== i18n ==
+declare -gA T=()
+UI_LANG=en
+
+i18n_load() {
+    local lang=${1:-${DOCSCAN_LANG:-${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}}}
+    T=(
+        [tagline]="scanner → PDF, page by page"
+        [hint_glass]="place a sheet on the glass and press Enter"
+        [hint_feeder]="load the feeder and press Enter"
+        [searching]="looking for a scanner…"
+        [need_bigger]="Enlarge the terminal (min %d×%d, now %d×%d)."
+        [warmup]="Page %d · warming up the lamp and calibrating…"
+        [page_elapsed]="Page %d · elapsed %s"
+        [page_feeder]="Page %d · feeder · elapsed %s"
+        [remaining]=" · ~%s left"
+        [ready]="Ready."
+        [ready_next]="Ready for page %d."
+        [lbl_mode]="Mode"
+        [lbl_dpi]="Resolution"
+        [lbl_src]="Source"
+        [lbl_ocr]="OCR"
+        [on]="on"
+        [off]="off"
+        [na]="not installed"
+        [pages_hdr]="Pages:"
+        [pages_click]="click a page to remove it"
+        [no_pages]="No pages yet — scan the first sheet."
+        [btn_scan]="▶ Scan"
+        [btn_undo]="↶ Undo"
+        [btn_save]="■ Save PDF"
+        [btn_quit]="✕ Quit"
+        [btn_stop]="■ Stop scan"
+        [hover_del]="Click to remove page %d."
+        [help_scanning]="Esc / click: stop scanning"
+        [help_modal]="←/→ choose  ·  Enter confirm  ·  Esc cancel  ·  mouse works"
+        [help_busy]="one moment…"
+        [help_idle]="⏎ scan · u undo · w save · m d f o settings · q quit"
+        [path_title]="Where to save the PDF?"
+        [path_help]="Enter = save  ·  Tab = complete the path|Clear the field (Ctrl+U) to use the default.|Ctrl+C = cancel||"
+        [st_mode]="Mode: %s"
+        [st_dpi]="Resolution: %s dpi"
+        [st_src]="Source: %s"
+        [st_src_adf]="Source: %s — every sheet in the feeder is scanned in one go."
+        [st_ocr_on]="OCR on — the PDF will be searchable (%s)."
+        [st_ocr_off]="OCR off."
+        [st_ocr_na]="OCR needs ocrmypdf — see: docscan --doctor"
+        [st_scanning]="Scanning page %d…"
+        [st_scanning_adf]="Scanning from the feeder…"
+        [st_stopping]="Stopping the scan…"
+        [st_cancelled]="Scan stopped — the page was not added."
+        [st_cancelled_kept]="Scan stopped — kept %d finished %s."
+        [st_page_ok]="Page %d ready (%s, %s). Next sheet → Enter."
+        [st_batch_ok]="Added %d %s from the feeder (%s). Total: %d."
+        [st_scan_err]="Scan error: %s"
+        [st_feeder_empty]="The feeder is empty — load paper and try again."
+        [exit_code]="exit code %d"
+        [st_deleted]="Removed page %d. Pages left: %d."
+        [st_save_cancel]="Save cancelled."
+        [oops]="Oops"
+        [is_dir]="That is a directory, not a file:|%s"
+        [fix]="Fix"
+        [cancel]="Cancel"
+        [overwrite]="|⚠  The file exists and will be OVERWRITTEN."
+        [save_q]="Save PDF?"
+        [save_body]="%d %s →|%s%s"
+        [save]="Save"
+        [edit_path]="Edit path"
+        [mkdir_err]="Cannot create directory: %s"
+        [busy_pdf]="Building the PDF (%d %s)…"
+        [busy_ocr]="Recognising text (OCR) — this can take a while…"
+        [pdf_err]="Could not write the PDF."
+        [saved_t]="✓ Saved"
+        [saved_body]="%s|%d %s · %s%s"
+        [ocr_note]=" · searchable"
+        [ocr_failed]="|⚠  OCR failed — saved without a text layer."
+        [open_pdf]="Open PDF"
+        [new_doc]="New document"
+        [quit]="Quit"
+        [st_saved]="Saved %s. New document — place a sheet."
+        [quit_q]="Quit?"
+        [quit_body]="Unsaved pages: %d.|Quitting without saving discards them."
+        [stay]="Stay"
+        [save_pdf]="Save PDF"
+        [quit_nosave]="Quit without saving"
+        [del_q]="Remove page %d?"
+        [del_body]="The page will be removed from the document (no undo)."
+        [del]="Remove"
+        [noscan_t]="No scanner found"
+        [noscan_body]="Connect and switch on the scanner, then retry.|Diagnostics: docscan --doctor"
+        [retry]="Retry"
+        [st_start]="Place a sheet and press Enter, or click ▶ Scan."
+        [demo_name]="Demo scanner (no hardware)"
+        [file_prefix]="scan"
+        [mode_color]="Color"
+        [mode_gray]="Grayscale"
+        [mode_bw]="Black & white"
+        [src_flat]="Flatbed"
+        [src_adf]="Feeder"
+        [src_duplex]="Feeder, duplex"
+        [page_1]="page"
+        [page_few]="pages"
+        [page_many]="pages"
+        [no_tty]="docscan needs an interactive terminal (try: docscan --help)."
+    )
+    UI_LANG=en
+    case $lang in
+        pl*|PL*)
+            UI_LANG=pl
+            T+=(
+                [tagline]="skaner → PDF, kartka po kartce"
+                [hint_glass]="połóż kartkę na szybie i naciśnij Enter"
+                [hint_feeder]="włóż kartki do podajnika i naciśnij Enter"
+                [searching]="szukam skanera…"
+                [need_bigger]="Powiększ okno terminala (minimum %d×%d, teraz %d×%d)."
+                [warmup]="Strona %d · rozgrzewanie lampy i kalibracja…"
+                [page_elapsed]="Strona %d · minęło %s"
+                [page_feeder]="Strona %d · podajnik · minęło %s"
+                [remaining]=" · zostało ~%s"
+                [ready]="Gotowy."
+                [ready_next]="Gotowy na stronę %d."
+                [lbl_mode]="Tryb"
+                [lbl_dpi]="Rozdzielczość"
+                [lbl_src]="Źródło"
+                [on]="wł."
+                [off]="wył."
+                [na]="brak"
+                [pages_hdr]="Strony:"
+                [pages_click]="kliknij stronę, by ją usunąć"
+                [no_pages]="Brak stron — zeskanuj pierwszą kartkę."
+                [btn_scan]="▶ Skanuj"
+                [btn_undo]="↶ Cofnij"
+                [btn_save]="■ Zapisz PDF"
+                [btn_quit]="✕ Wyjdź"
+                [btn_stop]="■ Przerwij skan"
+                [hover_del]="Kliknij, aby usunąć stronę %d."
+                [help_scanning]="Esc / klik: przerwij skan"
+                [help_modal]="←/→ wybór  ·  Enter zatwierdź  ·  Esc anuluj  ·  mysz działa"
+                [help_busy]="chwileczkę…"
+                [help_idle]="⏎ skanuj · u cofnij · k zapisz · m d f o ustaw. · q wyjdź"
+                [path_title]="Gdzie zapisać PDF?"
+                [path_help]="Enter = zapisz  ·  Tab = podpowiedź ścieżki|Wyczyść pole (Ctrl+U), aby użyć domyślnej.|Ctrl+C = anuluj||"
+                [st_mode]="Tryb: %s"
+                [st_dpi]="Rozdzielczość: %s dpi"
+                [st_src]="Źródło: %s"
+                [st_src_adf]="Źródło: %s — zeskanuję naraz wszystkie kartki z podajnika."
+                [st_ocr_on]="OCR włączony — PDF będzie przeszukiwalny (%s)."
+                [st_ocr_off]="OCR wyłączony."
+                [st_ocr_na]="OCR wymaga ocrmypdf — zobacz: docscan --doctor"
+                [st_scanning]="Skanuję stronę %d…"
+                [st_scanning_adf]="Skanuję z podajnika…"
+                [st_stopping]="Przerywam skan…"
+                [st_cancelled]="Skan przerwany — strona nie została dodana."
+                [st_cancelled_kept]="Skan przerwany — zachowano %d %s."
+                [st_page_ok]="Strona %d gotowa (%s, %s). Następna kartka → Enter."
+                [st_batch_ok]="Dodano %d %s z podajnika (%s). Razem: %d."
+                [st_scan_err]="Błąd skanu: %s"
+                [st_feeder_empty]="Podajnik jest pusty — włóż kartki i spróbuj ponownie."
+                [exit_code]="kod %d"
+                [st_deleted]="Usunięto stronę %d. Zostało stron: %d."
+                [st_save_cancel]="Zapis anulowany."
+                [oops]="Ups"
+                [is_dir]="To jest katalog, a nie plik:|%s"
+                [fix]="Popraw"
+                [cancel]="Anuluj"
+                [overwrite]="|⚠  Plik istnieje i zostanie NADPISANY."
+                [save_q]="Zapisać PDF?"
+                [save]="Zapisz"
+                [edit_path]="Popraw ścieżkę"
+                [mkdir_err]="Nie mogę utworzyć katalogu: %s"
+                [busy_pdf]="Składam PDF (%d %s)…"
+                [busy_ocr]="Rozpoznaję tekst (OCR) — to może chwilę potrwać…"
+                [pdf_err]="Nie udało się zapisać PDF."
+                [saved_t]="✓ Zapisano"
+                [ocr_note]=" · z OCR"
+                [ocr_failed]="|⚠  OCR się nie udał — zapisano bez warstwy tekstowej."
+                [open_pdf]="Otwórz PDF"
+                [new_doc]="Nowy dokument"
+                [quit]="Wyjdź"
+                [st_saved]="Zapisano %s. Nowy dokument — połóż kartkę."
+                [quit_q]="Wyjść?"
+                [quit_body]="Niezapisane strony: %d.|Wyjście bez zapisu je porzuci."
+                [stay]="Zostań"
+                [save_pdf]="Zapisz PDF"
+                [quit_nosave]="Wyjdź bez zapisu"
+                [del_q]="Usunąć stronę %d?"
+                [del_body]="Strona zniknie z dokumentu (nie da się cofnąć)."
+                [del]="Usuń"
+                [noscan_t]="Nie znaleziono skanera"
+                [noscan_body]="Podłącz i włącz skaner, potem spróbuj ponownie.|Diagnostyka: docscan --doctor"
+                [retry]="Spróbuj ponownie"
+                [st_start]="Połóż kartkę i naciśnij Enter albo kliknij ▶ Skanuj."
+                [demo_name]="Skaner demo (bez sprzętu)"
+                [file_prefix]="skan"
+                [mode_color]="Kolor"
+                [mode_gray]="Szarość"
+                [mode_bw]="Czarno-białe"
+                [src_flat]="Szyba"
+                [src_adf]="Podajnik"
+                [src_duplex]="Podajnik, dwustronnie"
+                [page_1]="strona"
+                [page_few]="strony"
+                [page_many]="stron"
+                [no_tty]="docscan wymaga interaktywnego terminala (zobacz: docscan --help)."
+            ) ;;
+    esac
+}
+
+# t KEY [printf args…] → REPLY
+t() {
+    local k=$1; shift
+    # shellcheck disable=SC2059  # message catalogue entries are format strings
+    printf -v REPLY "${T[$k]:-$k}" "$@"
+}
+
+# plural N → REPLY = "page"/"pages" (Polish: strona/strony/stron)
+plural() {
+    local n=$1 k=page_many
+    if ((n == 1)); then k=page_1
+    elif [[ $UI_LANG == pl ]]; then
+        (( n%10 >= 2 && n%10 <= 4 && (n%100 < 12 || n%100 > 14) )) && k=page_few
+    else k=page_few; fi
+    REPLY=${T[$k]}
+}
+
+# =================================================================== helpers ==
+rep()       { local n=$2; ((n<0)) && n=0; printf -v REPLY '%*s' "$n" ''; REPLY=${REPLY// /$1}; }
+now_us()    { NOW=${EPOCHREALTIME/[.,]/}; }
+fmt_time()  { local s=$(( $1/1000000 )); printf -v REPLY '%d:%02d' $((s/60)) $((s%60)); }
+fmt_size()  {
+    if (( $1 >= 1048576 )); then printf -v REPLY '%d.%d MB' $(( $1/1048576 )) $(( $1%1048576*10/1048576 ))
+    else printf -v REPLY '%d kB' $(( ($1+1023)/1024 )); fi
+}
+file_size() { local n; n=$(wc -c < "$1" 2>/dev/null) || n=0; REPLY=$(( n )); }   # portable (GNU/BSD/busybox)
+trunc()     { if (( ${#1} > $2 )); then REPLY="${1:0:$2-1}…"; else REPLY=$1; fi; }
+trunc_left(){ if (( ${#1} > $2 )); then REPLY="…${1: -$(($2-1))}"; else REPLY=$1; fi; }
+nice_path() { REPLY=$1; [[ $REPLY == "$HOME"/* ]] && REPLY="~${REPLY#"$HOME"}"; }
+have()      { command -v "$1" >/dev/null 2>&1; }
+
+is_bw_mode() { local m=${1,,}; [[ $m == *lineart* || $m == *binary* || $m == *black* || $m == *"b&w"* || $m == *halftone* ]]; }
+is_adf()     { local s=${1,,}; [[ $s == *adf* || $s == *feeder* || $s == *duplex* || $s == *automatic* ]]; }
+
+mode_label() {
+    local m=${1,,}
+    if is_bw_mode "$1" && [[ $m != *halftone* ]]; then REPLY=${T[mode_bw]}
+    elif [[ $m == *gray* || $m == *grey* ]]; then REPLY=${T[mode_gray]}
+    elif [[ $m == *colo* ]]; then REPLY=${T[mode_color]}
+    else REPLY=$1; fi
+}
+source_label() {
+    local s=${1,,}
+    if [[ $s == *duplex* ]]; then REPLY=${T[src_duplex]}
+    elif is_adf "$1"; then REPLY=${T[src_adf]}
+    elif [[ $s == *flatbed* || $s == *glass* || $s == normal ]]; then REPLY=${T[src_flat]}
+    else REPLY=$1; fi
+}
+
+# Make sure ${#str} counts characters, not bytes: the UI is full of box-drawing glyphs.
+ensure_utf8() {
+    local cur=${LC_ALL:-${LC_CTYPE:-${LANG:-}}} l
+    shopt -s nocasematch
+    if [[ $cur == *utf-8* || $cur == *utf8* ]]; then shopt -u nocasematch; return 0; fi
+    shopt -u nocasematch
+    if have locale; then
+        for l in C.UTF-8 C.utf8 en_US.UTF-8 en_US.utf8 pl_PL.UTF-8; do
+            if [[ $(LC_ALL=$l locale charmap 2>/dev/null) == UTF-8 ]]; then export LC_ALL=$l; return 0; fi
+        done
+        return 1
+    fi
+    export LC_ALL=C.UTF-8   # musl/busybox: no `locale` tool, but C.UTF-8 always works
+}
+
+# XDG documents dir without depending on xdg-user-dirs being installed.
+documents_dir() {
+    local d="" f="${XDG_CONFIG_HOME:-$HOME/.config}/user-dirs.dirs"
+    have xdg-user-dir && d=$(xdg-user-dir DOCUMENTS 2>/dev/null)
+    if [[ -z $d || $d == "$HOME" ]] && [[ -r $f ]]; then
+        d=$(sed -n 's/^XDG_DOCUMENTS_DIR="\(.*\)"/\1/p' "$f"); d=${d/\$HOME/$HOME}
+    fi
+    [[ -n $d && -d $d ]] || d="$HOME/Documents"
+    [[ -d $d ]] || d=$HOME
+    REPLY=$d
+}
+
+opener() {   # → REPLY = command able to open a file in a GUI viewer, or empty
+    REPLY=""
+    if [[ $(uname -s) == Darwin ]]; then REPLY=open; return; fi
+    [[ -n ${DISPLAY:-}${WAYLAND_DISPLAY:-} ]] || return
+    if have xdg-open; then REPLY=xdg-open; elif have gio; then REPLY="gio open"; fi
+}
+
+# ================================================= scanner option parsing ==
+# Input: output of `scanimage -A` in $1 (file). Output: MODES DPIS SOURCES SRC_DEFAULT HAS_DEPTH
+parse_options() {
+    local file=$1 line s d tmp=()
+    MODES=() DPIS=() SOURCES=() SRC_DEFAULT="" HAS_DEPTH=0
+    line=$(grep -m1 -E -- '^[[:space:]]+--mode ' "$file" || true)
+    if [[ -n $line && $line != *inactive* ]]; then
+        s=${line#*--mode }; s=${s%% \[*}; IFS='|' read -ra MODES <<< "$s"
+    fi
+    ((${#MODES[@]})) || MODES=(Color Gray)
+
+    line=$(grep -m1 -E -- '^[[:space:]]+--resolution ' "$file" || true)
+    if [[ -n $line ]]; then
+        s=${line#*--resolution }; s=${s%% \[*}; s=${s%% (*}; s=${s%dpi}
+        if [[ $s == *..* ]]; then
+            local lo=${s%%..*} hi=${s#*..}; lo=${lo%%[!0-9]*}; hi=${hi%%[!0-9]*}
+            for d in 75 100 150 200 300 400 600 1200; do ((d >= lo && d <= hi)) && DPIS+=("$d"); done
+        else
+            IFS='|' read -ra tmp <<< "$s"
+            for d in "${tmp[@]}"; do d=${d%dpi}; [[ $d =~ ^[0-9]+$ ]] && ((d <= 1200)) && DPIS+=("$d"); done
+            ((${#DPIS[@]})) && mapfile -t DPIS < <(printf '%s\n' "${DPIS[@]}" | sort -n | uniq)
+        fi
+    fi
+    ((${#DPIS[@]})) || DPIS=(150 300 600)
+
+    line=$(grep -m1 -E -- '^[[:space:]]+--source ' "$file" || true)
+    if [[ -n $line && $line != *inactive* ]]; then
+        s=${line#*--source }
+        [[ $s =~ \[([^]]*)\] ]] && SRC_DEFAULT=${BASH_REMATCH[1]}
+        s=${s%% \[*}; IFS='|' read -ra SOURCES <<< "$s"
+    fi
+    grep -qE -- '^[[:space:]]+--depth ' "$file" && HAS_DEPTH=1
+    return 0
+}
+
+# pick_from WANTED fallback-pattern ARRAY… → REPLY (case-insensitive match, else first matching pattern, else first)
+pick_mode() {
+    local want=${1,,} m; shift
+    for m; do [[ ${m,,} == "$want" ]] && { REPLY=$m; return; }; done
+    for m; do mode_label "$m"; [[ $REPLY == "${T[mode_color]}" ]] && { REPLY=$m; return; }; done
+    REPLY=$1
+}
+pick_source() {
+    local want=${1,,} def=$2 s; shift 2
+    if [[ -n $want ]]; then
+        for s; do [[ ${s,,} == "$want" ]] && { REPLY=$s; return; }; done
+        for s; do [[ $want == adf || $want == feeder ]] && is_adf "$s" && { REPLY=$s; return; }; done
+    fi
+    for s; do [[ $s == "$def" ]] && { REPLY=$s; return; }; done
+    REPLY=${1:-}
+}
+nearest_dpi() {
+    local want=$1 best d; shift; best=$1
+    for d; do (( (d>want?d-want:want-d) < (best>want?best-want:want-best) )) && best=$d; done
+    REPLY=$best
+}
+
+# Parse `scanimage -L` output (file) → first non-webcam device and its friendly name.
+parse_devices() {
+    local file=$1 want=${2:-}
+    DEV=$want
+    if [[ -z $DEV ]]; then
+        DEV=$(sed -n "s/^device \`\([^']*\)'.*/\1/p" "$file" | grep -v '^v4l' | head -n1)
+    fi
+    DEV_NAME=$(grep -F "\`$DEV'" "$file" | sed -n "s/^device \`[^']*' is a \(.*\)/\1/p" \
+        | sed 's/ flatbed scanner$//; s/ scanner$//' | head -n1)
+    [[ -n $DEV_NAME ]] || DEV_NAME=$DEV
+    [[ -n $DEV ]]
+}
+
+# ===================================================== OCR language pick ==
+# Keeps only languages tesseract actually has; falls back to eng.
+ocr_pick_lang() {
+    local want=$1 avail l keep=() parts=()
+    avail=" $(tesseract --list-langs 2>/dev/null | tail -n +2 | tr '\n' ' ') "
+    if [[ $avail == "  " ]]; then REPLY=$want; return; fi
+    IFS='+' read -ra parts <<< "$want"
+    for l in "${parts[@]}"; do [[ $avail == *" $l "* ]] && keep+=("$l"); done
+    if ((${#keep[@]} == 0)); then
+        if [[ $avail == *" eng "* ]]; then keep=(eng); else read -r l _ <<< "$avail"; keep=("$l"); fi
+    fi
+    local IFS=+; REPLY="${keep[*]}"
+}
+
+# ============================================================== PDF backend ==
+pdf_backend() {
+    if have tiffcp && have tiff2pdf; then REPLY=libtiff
+    elif have img2pdf; then REPLY=img2pdf
+    elif have magick; then REPLY=magick
+    elif have convert; then REPLY=convert
+    else REPLY=""; fi
+}
+
+# build_pdf OUT JPEG_QUALITY BW(0/1) PAGE… — writes a PDF from TIFF pages.
+build_pdf() {
+    local out=$1 q=$2 bw=$3; shift 3
+    local tmpd; tmpd=$(dirname "$out")
+    pdf_backend
+    case $REPLY in
+        libtiff)
+            rm -f "$tmpd/all.tif"
+            tiffcp "$@" "$tmpd/all.tif" 2>/dev/null || return 1
+            if [[ $q != 0 && $bw == 0 ]]; then
+                tiff2pdf -j -q "$q" -o "$out" "$tmpd/all.tif" 2>/dev/null && return 0
+            fi
+            tiff2pdf -z -o "$out" "$tmpd/all.tif" 2>/dev/null ;;
+        img2pdf)
+            img2pdf -o "$out" "$@" 2>/dev/null ;;
+        magick|convert)
+            local c=(-compress jpeg -quality "$q"); [[ $q == 0 || $bw == 1 ]] && c=(-compress zip)
+            "$REPLY" "$@" "${c[@]}" "$out" 2>/dev/null ;;
+        *) return 1 ;;
+    esac
+}
+
+# ================================================================ demo mode ==
+le16() { printf -v REPLY '\\x%02x\\x%02x' $(($1&255)) $(($1>>8&255)); }
+le32() { printf -v REPLY '\\x%02x\\x%02x\\x%02x\\x%02x' $(($1&255)) $(($1>>8&255)) $(($1>>16&255)) $(($1>>24&255)); }
+
+# demo_tiff OUT [W H DPI] — writes a fake "printed page" as an 8-bit grayscale TIFF, pure bash.
+demo_tiff() {
+    local out=$1 w=${2:-827} h=${3:-1169} dpi=${4:-100}
+    local hdr='II*\x00' r white line seg gap x m=$((w/10)) y=0
+    _ent() {   # tag type value
+        le16 "$1"; hdr+=$REPLY; le16 "$2"; hdr+=$REPLY; le32 1; hdr+=$REPLY
+        if (($2 == 3)); then le16 "$3"; hdr+="$REPLY\\x00\\x00"; else le32 "$3"; hdr+=$REPLY; fi
+    }
+    le32 8; hdr+=$REPLY; le16 12; hdr+=$REPLY
+    _ent 256 4 "$w"; _ent 257 4 "$h"; _ent 258 3 8; _ent 259 3 1; _ent 262 3 1
+    _ent 273 4 174; _ent 277 3 1; _ent 278 4 "$h"; _ent 279 4 $((w*h))
+    _ent 282 5 158; _ent 283 5 166; _ent 296 3 2
+    le32 0; hdr+=$REPLY
+    for _ in 1 2; do le32 "$dpi"; hdr+=$REPLY; le32 1; hdr+=$REPLY; done
+    unset -f _ent
+    # shellcheck disable=SC2059  # hdr is a sequence of \xNN escapes
+    printf "$hdr" > "$out"
+
+    rep '.' "$w"; white=$REPLY
+    text_line() {   # $1 = max ink width → REPLY row of words
+        line=${white:0:m}; x=$m
+        while :; do
+            seg=$(( RANDOM%60 + 15 )); gap=$(( RANDOM%6 + 10 ))
+            (( x+seg > m+$1 )) && break
+            rep '#' "$seg"; line+=$REPLY${white:0:gap}; x=$((x+seg+gap))
+        done
+        REPLY=$line${white:0:w-x}
+    }
+    {
+        for ((r=0; r<m; r++)); do printf '%s' "$white"; done; y=$m
+        text_line $(( (w-2*m)/2 ))                                   # a bold title
+        for ((r=0; r<22; r++)); do printf '%s' "$REPLY"; done; y=$((y+22))
+        for ((r=0; r<40; r++)); do printf '%s' "$white"; done; y=$((y+40))
+        while (( y + 30 < h - m )); do
+            if (( RANDOM%7 == 0 )); then text_line $(( (w-2*m)/3 )); else text_line $((w-2*m)); fi
+            for ((r=0; r<9; r++)); do printf '%s' "$REPLY"; done
+            for ((r=0; r<14; r++)); do printf '%s' "$white"; done; y=$((y+23))
+            if (( RANDOM%9 == 0 )); then for ((r=0; r<20; r++)); do printf '%s' "$white"; done; y=$((y+20)); fi
+        done
+        for ((; y<h; y++)); do printf '%s' "$white"; done
+    } | head -c $((w*h)) | LC_ALL=C tr '.#' '\377\070' >> "$out"   # bytes, not UTF-8 chars (BSD tr)
+    unset -f text_line
+}
+
+# demo_scan — stands in for `scanimage` in --demo mode (same CLI subset, same stderr format).
+demo_scan() {
+    local out="" batch="" n pages=1 p f
+    while (($#)); do
+        case $1 in -o) out=$2; shift ;; --batch=*) batch=${1#--batch=} ;; esac
+        shift
+    done
+    [[ -n $batch ]] && pages=3
+    sleep 0.8
+    for ((n=1; n<=pages; n++)); do
+        if [[ -n $batch ]]; then
+            # shellcheck disable=SC2059
+            printf -v f "$batch" "$n"; printf 'Scanning page %d\n' "$n" >&2
+        else f=$out; fi
+        : > "$f"
+        for ((p=0; p<1000; p+=23)); do printf 'Progress: %d.%d%%\r' $((p/10)) $((p%10)) >&2; sleep 0.05; done
+        printf 'Progress: 100.0%%\r' >&2
+        demo_tiff "$f"
+        [[ -n $batch ]] && printf 'Scanned page %d. (scanner status = 5)\n' "$n" >&2
+    done
+    return 0
+}
+
+DEMO_DEVICES="device \`demo:0' is a Demo flatbed scanner"
+DEMO_OPTIONS='All options specific to device `demo:0'"'"':
+  Scan mode:
+    --mode Color|Gray|Lineart [Color]
+    --resolution 150|300|600dpi [300]
+    --source Flatbed|ADF [Flatbed]
+    --depth 8 [8]'
+
+# ============================================================ distro support ==
+os_info() {   # → OS_NAME OS_PM (apt dnf yum pacman zypper apk brew xbps nix …)
+    OS_NAME=$(uname -s) OS_PM=""
+    if [[ -r /etc/os-release ]]; then
+        # shellcheck source=/dev/null
+        OS_NAME=$( . /etc/os-release; echo "${PRETTY_NAME:-${NAME:-Linux}}" )
+    elif [[ $OS_NAME == Darwin ]]; then
+        OS_NAME="macOS $(sw_vers -productVersion 2>/dev/null)"
+    fi
+    local pm
+    for pm in apt-get dnf yum pacman zypper apk xbps-install emerge brew nix-env; do
+        have "$pm" && { OS_PM=${pm%-get}; break; }
+    done
+}
+
+# deps_packages base|ocr|all → REPLY = package list for the detected package manager
+deps_packages() {
+    local what=${1:-base} base="" ocr="" pl=0
+    [[ $UI_LANG == pl ]] && pl=1
+    case $OS_PM in
+        apt)     base="sane-utils libtiff-tools"; ocr="ocrmypdf"; ((pl)) && ocr+=" tesseract-ocr-pol" ;;
+        dnf|yum) base="sane-backends libtiff-tools"; ocr="ocrmypdf"; ((pl)) && ocr+=" tesseract-langpack-pol" ;;
+        pacman)  base="sane libtiff"; ocr="ocrmypdf tesseract-data-eng"; ((pl)) && ocr+=" tesseract-data-pol" ;;
+        zypper)  base="sane-backends tiff"; ocr="python3-ocrmypdf" ;;
+        apk)     base="sane-utils tiff-tools"; ocr="ocrmypdf" ;;
+        xbps)    base="sane tiff"; ocr="ocrmypdf" ;;
+        brew)    base="sane-backends libtiff"; ocr="ocrmypdf" ;;
+    esac
+    case $what in base) REPLY=$base ;; ocr) REPLY=$ocr ;; *) REPLY="$base${ocr:+ $ocr}" ;; esac
+    [[ -n $base ]] || REPLY=""
+}
+
+# deps_command base|ocr|all → REPLY = full install command, or empty if unknown
+deps_command() {
+    deps_packages "${1:-base}"; local p=$REPLY
+    [[ -n $p ]] || { REPLY=""; return; }
+    case $OS_PM in
+        apt)    REPLY="sudo apt-get install -y $p" ;;
+        dnf)    REPLY="sudo dnf install -y $p" ;;
+        yum)    REPLY="sudo yum install -y $p" ;;
+        pacman) REPLY="sudo pacman -S --needed --noconfirm $p" ;;
+        zypper) REPLY="sudo zypper --non-interactive install $p" ;;
+        apk)    REPLY="sudo apk add $p" ;;
+        xbps)   REPLY="sudo xbps-install -y $p" ;;
+        brew)   REPLY="brew install $p" ;;
+    esac
+}
+
+doctor() {
+    local C_OK=$C_OK C_ERR=$C_ERR C_WARN=$C_WARN C_ACC=$C_ACC C_DIM=$C_DIM R=$R BOLD=$BOLD
+    [[ -t 1 && -z ${NO_COLOR:-} ]] || { C_OK="" C_ERR="" C_WARN="" C_ACC="" C_DIM="" R="" BOLD=""; }
+    local ok="${C_OK}✓$R" bad="${C_ERR}✗$R" opt="${C_WARN}–$R" missing=0 colors
+    os_info
+    printf '%sdocscan %s%s — environment check\n\n' "$BOLD" "$DOCSCAN_VERSION" "$R"
+    printf '  %-14s %s (package manager: %s)\n' "system" "$OS_NAME" "${OS_PM:-unknown}"
+    printf '  %-14s %s %b\n' "bash" "$BASH_VERSION" "$ok"
+    if have scanimage; then printf '  %-14s %s %b\n' "scanimage" "$(scanimage -V 2>/dev/null | head -n1)" "$ok"
+    else printf '  %-14s %s %b\n' "scanimage" "missing (SANE)" "$bad"; missing=1; fi
+    pdf_backend
+    if [[ -n $REPLY ]]; then printf '  %-14s %s %b\n' "PDF backend" "$REPLY" "$ok"
+    else printf '  %-14s %s %b\n' "PDF backend" "missing (need tiffcp+tiff2pdf, img2pdf or ImageMagick)" "$bad"; missing=1; fi
+    if have ocrmypdf; then
+        local langs; langs=$(tesseract --list-langs 2>/dev/null | tail -n +2 | tr '\n' ' ')
+        printf '  %-14s ocrmypdf %s, languages: %s %b\n' "OCR" "$(ocrmypdf --version 2>/dev/null)" "${langs:-?}" "$ok"
+    else printf '  %-14s %s %b\n' "OCR" "ocrmypdf not installed (optional)" "$opt"; fi
+    colors=$(tput colors 2>/dev/null || echo 0)
+    if ((colors >= 256)); then printf '  %-14s %s, %s colors %b\n' "terminal" "${TERM:-?}" "$colors" "$ok"
+    else printf '  %-14s %s, %s colors %b (256 recommended)\n' "terminal" "${TERM:-?}" "$colors" "$opt"; fi
+    if ensure_utf8; then printf '  %-14s %s %b\n' "UTF-8" "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" "$ok"
+    else printf '  %-14s %s %b\n' "UTF-8" "no UTF-8 locale found" "$bad"; fi
+
+    if have scanimage; then
+        printf '\n  Looking for scanners (network scanners can take a few seconds)…\n'
+        local list; list=$(scanimage -L 2>/dev/null | grep '^device' | grep -v '`v4l')
+        if [[ -n $list ]]; then
+            while IFS= read -r l; do printf '    %b %s\n' "$ok" "${l#device }"; done <<< "$list"
+        else
+            printf '    %b no scanner found.\n' "$bad"
+            printf '      • Is it connected and switched on?  Try: sane-find-scanner\n'
+            printf '      • USB permissions: add yourself to the "scanner" or "lp" group, then log in again.\n'
+            printf '      • Network/driverless scanners: install sane-airscan (often packaged as sane-airscan).\n'
+        fi
+    fi
+
+    if ((missing)) || ! have ocrmypdf; then
+        printf '\n'
+        deps_command base; local need=$REPLY
+        deps_command ocr; local need_ocr=$REPLY
+        if ((missing)); then
+            if [[ -n $need ]]; then printf '  Install the required tools:\n    %s%s%s\n' "$C_ACC" "$need" "$R"
+            else printf '  Install SANE (scanimage) and libtiff tools with your package manager.\n'; fi
+        fi
+        if ! have ocrmypdf; then
+            if [[ -n $need_ocr ]]; then printf '  Optional, for searchable PDFs:\n    %s%s%s\n' "$C_DIM" "$need_ocr" "$R"
+            else printf '  Optional, for searchable PDFs: https://ocrmypdf.readthedocs.io/en/latest/installation.html\n'; fi
+        fi
+    fi
+    printf '\n'
+    return "$missing"
+}
+
+usage() {
+    cat <<EOF
+docscan $DOCSCAN_VERSION — scan paper to PDF from the terminal.
+
+Usage: docscan [options]
+
+Scanning
+  -d, --device DEV        SANE device (default: first scanner found; webcams are skipped)
+  -m, --mode MODE         start mode, e.g. Color, Gray, Lineart       (default: Color)
+  -r, --resolution DPI    start resolution                            (default: 300)
+  -s, --source SRC        start source, e.g. Flatbed, ADF (or just "adf")
+  -o, --output-dir DIR    default folder for PDFs                     (default: XDG Documents)
+  -q, --jpeg-quality N    JPEG quality inside the PDF, 0 = lossless   (default: 85)
+      --ocr / --no-ocr    make the PDF searchable with ocrmypdf       (default: off)
+      --ocr-lang LANGS    tesseract languages, e.g. eng+deu           (default: from locale)
+      --lang en|pl        interface language                          (default: from locale)
+      --demo              try the interface with a simulated scanner, no hardware needed
+
+Information
+  -L, --list              list scanners and exit
+      --doctor            check dependencies, terminal and scanners; print install commands
+      --deps-command      print the dependency install command for this system (add --ocr for OCR)
+  -h, --help              show this help
+  -V, --version           show version
+
+Keys: Enter scan · u undo · w/k save · m mode · d dpi · f source · o OCR · q quit — the mouse works too.
+
+Environment: DOCSCAN_DEVICE, DOCSCAN_MODE, DOCSCAN_DPI, DOCSCAN_SOURCE, DOCSCAN_OUTPUT_DIR,
+DOCSCAN_JPEG_QUALITY, DOCSCAN_OCR=1, DOCSCAN_OCR_LANG, DOCSCAN_LANG. Command-line options win.
+EOF
+}
+
+# ============================================================ UI: constants ==
+W=64                 # panel width
+GW=$((W-6))          # scanner glass width
+GH=7                 # glass height
+H=30                 # panel height
+PBW=$((W-8))         # progress bar width
+MW=58                # modal width
+COL2=34              # second settings column
+
+E=$'\e'; R="${E}[0m"; BOLD="${E}[1m"
+f() { printf '\e[38;5;%sm' "$1"; }
+b() { printf '\e[48;5;%sm' "$1"; }
+C_ACC=$(f 45) C_DIM=$(f 241) C_TXT=$(f 252) C_OK=$(f 114) C_ERR=$(f 203)
+C_WARN=$(f 221) C_FRAME=$(f 245) C_WHITE=$(f 231) C_INK=$(f 245) C_PINK=$(f 213) C_DARK=$(f 16)
+B_GLASS=$(b 235) B_PAPER=$(b 254) B_GLOWL=$(b 153) B_GLOWR=$(b 23) B_TRACK=$(b 237) B_FILL=$(b 45)
+B_BTN=$(b 238) B_FOC=$(b 45) B_HOV=$(b 241) B_DIS=$(b 235) B_CHIP=$(b 238) B_CHIP_LAST=$(b 30)
+B_CHIP_DEL=$(b 131) B_SET=$(b 237) B_SET_HOV=$(b 24) B_SET_ON=$(b 29) B_MODAL=$(b 236) B_INPUT=$(b 239)
+BAR_COLORS=("$(b 51)" "$(b 45)" "$(b 39)" "$(b 33)" "$(b 39)" "$(b 45)")
+SPIN="⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏"
+EIGHTHS="▏▎▍▌▋▊▉"
+
+# ================================================================ UI: state ==
+STATE=idle GLASS=empty PROG=0 PROG_T0=0 FRAME=0 DIRTY=1 RESIZED=0 INTR=0 SMALL=0 TERM_IS_ON=0
+SCAN_PID="" BG_PID="" SCAN_OUT="" SCAN_LOG="" SCAN_T0=0 CANCELLED=0 CANCEL_T=0 SEQ=0 LAST_OK=0
+BATCH=0 BATCH_PAT="" BATCH_N=0
+FOCUS=scan HOVER="" STATUS="" STATUS_T=info BUSY_MSG="" KEY=none NOW=0
+DEV="" DEV_NAME="" MODE="" DPI="" SRC="" SRC_DEFAULT="" HAS_DEPTH=0 HAS_OCR=0 OCR=0 OCR_LANG=""
+DEMO=0 WORKDIR="" STTY_SAVE="" OUT_DIR="" JPEG_QUALITY=85
+OPT_DEVICE="" OPT_MODE="" OPT_DPI="" OPT_SOURCE=""
+PAGES=() SIZES=() MODES=() DPIS=() SOURCES=() DOC=() BTN_IDS=()
+declare -gA BTN_OK=()
+HIT_ID=() HIT_Y=() HIT_X1=() HIT_X2=()
+ROWS=24 COLS=80 TOP=1 X0=1 buf="" SP="" FULL="" TITLE="" HINT_ROW="" LW1=0 LW2=0
+SC_TOP="" SC_BOT="" SC_GTOP="" SC_GBOT="" SCANPOS=0 BAR_BG=""
+S="" SX=0 SR=0 SDIS=0 MB=0 MX=0 MY=0 MREL=0
+CHIP_ROW=("" "")
+
+ui_init() {
+    local i _t _c
+    rep ' ' 200; SP=$REPLY
+    rep '█' "$PBW"; FULL=$REPLY
+    rep '─' $((W-2)); SC_TOP="╭${REPLY}╮"; SC_BOT="╰${REPLY}╯"
+    rep '─' "$GW";    SC_GTOP="│ ┌${REPLY}┐ │"; SC_GBOT="│ └${REPLY}┘ │"
+
+    TITLE="$C_PINK$BOLD ◆ "
+    _t="D O C S C A N"; _c=(51 50 45 44 39 38 33 32 69 68 105 141 177)
+    for ((i=0; i<${#_t}; i++)); do TITLE+="$(f "${_c[i]}")${_t:i:1}"; done
+    TITLE+="$R$C_DIM    ·    ${T[tagline]}"
+
+    LW1=${#T[lbl_mode]}; (( ${#T[lbl_src]} > LW1 )) && LW1=${#T[lbl_src]}
+    LW2=${#T[lbl_dpi]};  (( ${#T[lbl_ocr]} > LW2 )) && LW2=${#T[lbl_ocr]}
+    set_hint
+}
+
+set_hint() {
+    local h=${T[hint_glass]} l
+    is_adf "$SRC" && h=${T[hint_feeder]}
+    l=$(( (GW-${#h})/2 ))
+    HINT_ROW="${SP:0:l}$h${SP:0:GW-l-${#h}}"
+}
+
+term_on()  { printf '\e[?1049h\e[?25l\e[?1003h\e[?1006h\e]0;docscan\a'; stty -echo -icanon min 1 time 0; TERM_IS_ON=1; }
+mouse_off(){ printf '\e[?1003l\e[?1006l'; }
+term_off() { ((TERM_IS_ON)) || return 0; mouse_off; printf '\e[?25h\e[0m\e[?1049l'; stty "$STTY_SAVE"; TERM_IS_ON=0; }
+cleanup() {
+    [[ -n $SCAN_PID ]] && kill -TERM "$SCAN_PID" 2>/dev/null
+    [[ -n $BG_PID ]] && kill "$BG_PID" 2>/dev/null
+    term_off
+    [[ -n $WORKDIR && -d $WORKDIR ]] && rm -rf "$WORKDIR"
+}
+
+set_status(){ STATUS_T=$1; STATUS=$2; DIRTY=1; }
+
+hit_reset() { HIT_ID=(); HIT_Y=(); HIT_X1=(); HIT_X2=(); }
+hit_add()   { HIT_ID+=("$1"); HIT_Y+=("$((TOP+$2))"); HIT_X1+=("$((X0+$3))"); HIT_X2+=("$((X0+$4))"); }
+hit_at()    {   # x y [prefix] → REPLY (last match wins — the modal lies on top)
+    local i; REPLY=""
+    for i in "${!HIT_ID[@]}"; do
+        (( $2 == HIT_Y[i] && $1 >= HIT_X1[i] && $1 <= HIT_X2[i] )) || continue
+        [[ -z ${3:-} || ${HIT_ID[i]} == "$3"* ]] && REPLY=${HIT_ID[i]}
+    done
+}
+
+layout() {
+    read -r ROWS COLS < <(stty size </dev/tty)
+    TOP=$(( (ROWS-H)/2 + 1 )); ((TOP<1)) && TOP=1
+    X0=$(( (COLS-W)/2 + 1 )); ((X0<1)) && X0=1
+    SMALL=0; (( ROWS < H || COLS < W )) && SMALL=1
+    printf '\e[0m\e[2J'; DIRTY=1
+}
+
+# fake content of the sheet being scanned
+gen_doc() {
+    local r line w lim
+    DOC=()
+    for ((r=0; r<GH; r++)); do
+        line="   "
+        if ((r == 1)); then
+            rep '━' $((GW/3 + RANDOM%8)); line+=$REPLY
+        elif ((r >= 3 && r < GH-1)); then
+            lim=$(( r == GH-2 ? GW/2 + RANDOM%10 : GW-3 ))
+            while :; do
+                w=$((RANDOM%7 + 2)); (( ${#line}+w+1 > lim )) && break
+                rep '━' "$w"; line+="$REPLY "
+            done
+        fi
+        line+=$SP
+        DOC+=("${line:0:GW}")
+    done
+}
+
+# ============================================================ UI: drawing ==
+at()  { buf+="${E}[$((TOP+$1));${X0}H$2$R${E}[K"; }        # whole panel line
+atc() { buf+="${E}[$((TOP+$1));$((X0+$2))H$3$R"; }      # fragment (no clearing)
+
+glass_row() {
+    local r=$1 line=${DOC[$1]}
+    case $GLASS in
+        empty) if ((r == GH/2)); then REPLY="$B_GLASS$C_DIM$HINT_ROW"; else REPLY="$B_GLASS${SP:0:GW}"; fi ;;
+        paper) REPLY="$B_PAPER$C_INK$line" ;;
+        scan)
+            local pos=$SCANPOS a g1="" bar="" g2="" rl
+            a=$((pos-1)); ((a<0)) && a=0
+            ((pos >= 1)) && g1="$B_GLOWL${line:a:1}"
+            ((pos < GW)) && bar="$BAR_BG "
+            ((pos+1 < GW)) && g2="$B_GLOWR "
+            rl=$((GW-pos-2)); ((rl<0)) && rl=0
+            REPLY="$B_PAPER$C_INK${line:0:a}$g1$bar$g2$B_GLASS${SP:0:rl}"
+            ;;
+    esac
+}
+
+prog_row() {   # progress in per-mille, -1 = indeterminate
+    local p=$1 col=${2:-} s
+    if ((p < 0)); then
+        local blk=10 span=$((PBW-10)) o
+        o=$(( (FRAME*2) % (2*span) )); ((o > span)) && o=$((2*span-o))
+        s="$B_TRACK${SP:0:o}$B_FILL${SP:0:blk}$B_TRACK${SP:0:PBW-o-blk}$R   $C_DIM ···"
+    else
+        local cells=$(( p*PBW*8/1000 )) n part rest
+        n=$((cells/8)); part=$((cells%8)); rest=$((PBW-n))
+        s="$B_TRACK$col${FULL:0:n}"
+        if ((part > 0 && n < PBW)); then s+="${EIGHTHS:part-1:1}"; ((rest--)); fi
+        s+="${SP:0:rest}$R"
+        printf -v REPLY ' %5d.%d%%' $((p/10)) $((p%10)); s+="$C_TXT$REPLY"
+    fi
+    REPLY=$s
+}
+
+# setting_chip ID LABEL LABEL_WIDTH VALUE [normal|on|na] — appends to S at column SX on row SR
+setting_chip() {
+    local id=$1 lab=$2 lw=$3 val=$4 kind=${5:-normal} c st
+    S+="$C_DIM$lab${SP:0:lw-${#lab}}  "; SX=$((SX+lw+2))
+    trunc "$val" 16; val=$REPLY
+    if [[ $kind == na ]]; then c=" $val "; else c=" ‹ $val › "; fi
+    if [[ $kind == na ]]; then st="$C_DIM"
+    elif ((SDIS)); then st="$B_DIS$C_DIM"
+    elif [[ $HOVER == "$id" ]]; then st="$B_SET_HOV$C_WHITE"
+    elif [[ $kind == on ]]; then st="$B_SET_ON$C_WHITE"
+    else st="$B_SET$C_TXT"; fi
+    S+="$st$c$R"; hit_add "$id" "$SR" "$SX" $((SX+${#c}-1)); SX=$((SX+${#c}))
+}
+settings_col2() { ((SX < COL2)) && { S+="${SP:0:COL2-SX}"; SX=$COL2; }; S+="  "; SX=$((SX+2)); }
+
+settings_rows() {   # draws rows 19 and 20
+    local ocr_val ocr_kind
+    SDIS=0; [[ $STATE == idle ]] || SDIS=1
+    if ((HAS_OCR)); then
+        if ((OCR)); then ocr_val=${T[on]}; ocr_kind=on; else ocr_val=${T[off]}; ocr_kind=normal; fi
+    else ocr_val=${T[na]}; ocr_kind=na; fi
+
+    S="  " SX=2 SR=19
+    mode_label "${MODE:-?}"; setting_chip mode "${T[lbl_mode]}" "$LW1" "$REPLY"
+    settings_col2; setting_chip dpi "${T[lbl_dpi]}" "$LW2" "${DPI:-?} dpi"
+    at 19 "$S"
+
+    S="  " SX=2 SR=20
+    if ((${#SOURCES[@]} > 1)); then
+        source_label "$SRC"; setting_chip src "${T[lbl_src]}" "$LW1" "$REPLY"
+        settings_col2; setting_chip ocr "${T[lbl_ocr]}" "$LW2" "$ocr_val" "$ocr_kind"
+    else
+        setting_chip ocr "${T[lbl_ocr]}" "$LW1" "$ocr_val" "$ocr_kind"
+    fi
+    at 20 "$S"
+}
+
+render_base() {
+    local r s i
+    ((FRAME++)); buf=""; hit_reset
+    if ((SMALL)); then
+        t need_bigger "$W" "$H" "$COLS" "$ROWS"
+        buf="${E}[0m${E}[2J${E}[1;1H$REPLY"
+        return
+    fi
+    local np=${#PAGES[@]} spin=${SPIN:FRAME%10:1}
+
+    at 0 "$TITLE"; at 1 ""; at 2 ""
+
+    # ---- scanner
+    SCANPOS=0; BAR_BG=${BAR_COLORS[0]}
+    if [[ $STATE == scanning ]]; then
+        GLASS=scan
+        if ((PROG <= 0)); then BAR_BG=${BAR_COLORS[(FRAME/2)%6]}
+        else SCANPOS=$(( PROG*GW/1000 )); fi
+    elif [[ $STATE == busy && $GLASS == scan ]]; then
+        SCANPOS=$(( (FRAME*2) % (GW+1) ))
+    fi
+    local led="$C_OK"
+    case $STATE in
+        scanning) if (( FRAME%6 < 3 )); then led=$C_ACC; else led=$(f 24); fi ;;
+        busy)     led=$C_WARN ;;
+    esac
+    [[ $STATUS_T == err && $STATE == idle ]] && led=$C_ERR
+    mode_label "${MODE:-?}"
+    local right="$REPLY · ${DPI:-?} dpi " name
+    is_adf "$SRC" && right="ADF · $right"
+    trunc "${DEV_NAME:-${T[searching]}}" $(( W-8-${#right} )); name=$REPLY
+    at 3 "$C_FRAME$SC_TOP"
+    at 4 "$C_FRAME│$led ● $C_TXT$name${SP:0:W-5-${#name}-${#right}}$C_DIM$right$C_FRAME│"
+    at 5 "$C_FRAME$SC_GTOP"
+    for ((r=0; r<GH; r++)); do
+        glass_row "$r"; at $((6+r)) "$C_FRAME│ │$REPLY$R$C_FRAME│ │"
+    done
+    at 13 "$C_FRAME$SC_GBOT"
+    at 14 "$C_FRAME$SC_BOT"
+    at 15 ""
+
+    # ---- progress
+    local info="" el
+    case $STATE in
+        scanning)
+            now_us; fmt_time $((NOW-SCAN_T0)); el=$REPLY
+            if ((PROG <= 0)); then
+                prog_row -1; at 16 "$REPLY"
+                t warmup $((np+BATCH_N+1)); info="$C_ACC$spin$C_TXT  $REPLY  $C_DIM$el"
+            else
+                prog_row "$PROG" "$C_ACC"; at 16 "$REPLY"
+                if ((BATCH)); then t page_feeder $((np+BATCH_N)) "$el"; else t page_elapsed $((np+1)) "$el"; fi
+                info="$C_TXT  $REPLY"
+                if ((PROG > 30 && PROG < 1000)); then
+                    fmt_time $(( (NOW-PROG_T0)*(1000-PROG)/PROG + 999999 )); t remaining "$REPLY"; info+=$REPLY
+                fi
+            fi ;;
+        busy)
+            prog_row -1; at 16 "$REPLY"; info="$C_WARN$spin$C_TXT  $BUSY_MSG" ;;
+        *)
+            if ((LAST_OK)); then prog_row 1000 "$C_OK"; else prog_row 0 "$C_ACC"; fi
+            at 16 "$REPLY"
+            if ((np)); then t ready_next $((np+1)); else t ready; fi
+            info="$C_DIM  $REPLY" ;;
+    esac
+    at 17 "$info"; at 18 ""
+
+    # ---- settings (clickable)
+    settings_rows; at 21 ""
+
+    # ---- pages
+    if ((np)); then
+        local tot=0; for i in "${SIZES[@]}"; do tot=$((tot+i)); done
+        fmt_size "$tot"
+        at 22 "$C_TXT  ${T[pages_hdr]} $BOLD$np$R$C_DIM  ·  $REPLY  ·  ${T[pages_click]}"
+    else
+        at 22 "$C_DIM  ${T[no_pages]}"
+    fi
+    chips_rows; at 23 "${CHIP_ROW[0]}"; at 24 "${CHIP_ROW[1]}"
+    at 25 ""
+
+    # ---- buttons
+    buttons_row; at 26 "$REPLY"; at 27 ""
+
+    # ---- status + help
+    local ic col msg=$STATUS
+    case $STATUS_T in ok) ic="✓"; col=$C_OK;; err) ic="✗"; col=$C_ERR;; warn) ic="!"; col=$C_WARN;; *) ic="•"; col=$C_ACC;; esac
+    if [[ $STATE == idle && $HOVER == page:* ]]; then
+        ic="✕"; col=$C_ERR; t hover_del $(( ${HOVER#page:}+1 )); msg=$REPLY
+    fi
+    trunc "$msg" $((W-4)); at 28 "  $col$ic $C_TXT$REPLY"
+    case $STATE in
+        scanning) s=${T[help_scanning]} ;;
+        modal)    s=${T[help_modal]} ;;
+        busy)     s=${T[help_busy]} ;;
+        *)        s=${T[help_idle]} ;;
+    esac
+    at 29 "$C_DIM  $s"
+}
+
+chips_measure() {   # do pages from $1 fit in 2 rows?
+    local i x=0 row=0 w
+    (($1 > 0)) && x=2
+    for ((i=$1; i<${#PAGES[@]}; i++)); do
+        w=$(( ${#i} + 3 ))
+        if (( x+w > W-2 )); then ((row++)); x=0; ((row > 1)) && return 1; fi
+        x=$((x+w+1))
+    done
+    return 0
+}
+chips_rows() {
+    local start=0 i x=2 row=0 lab w st
+    CHIP_ROW=("  " "  ")
+    while ! chips_measure "$start"; do ((start++)); done
+    if ((start > 0)); then CHIP_ROW[0]+="$C_DIM… "; x=4; fi
+    for ((i=start; i<${#PAGES[@]}; i++)); do
+        lab=" $((i+1)) "; w=${#lab}
+        if (( x+w > W )); then ((row++)); x=2; fi
+        if [[ $STATE == idle && $HOVER == "page:$i" ]]; then st="$B_CHIP_DEL$C_WHITE"
+        elif ((i == ${#PAGES[@]}-1)); then st="$B_CHIP_LAST$C_WHITE$BOLD"
+        else st="$B_CHIP$C_TXT"; fi
+        CHIP_ROW[row]+="$st$lab$R "
+        hit_add "page:$i" $((23+row)) "$x" $((x+w-1))
+        x=$((x+w+1))
+    done
+}
+
+buttons_row() {
+    local ids=() labels=() ens=() i total=0 x s st np=${#PAGES[@]}
+    case $STATE in
+        idle)     ids=(scan undo save quit)
+                  labels=("${T[btn_scan]}" "${T[btn_undo]}" "${T[btn_save]}" "${T[btn_quit]}")
+                  ens=(1 $((np>0)) $((np>0)) 1) ;;
+        scanning) ids=(cancel); labels=("${T[btn_stop]}"); ens=(1) ;;
+    esac
+    BTN_IDS=("${ids[@]}"); BTN_OK=()
+    for i in "${!ids[@]}"; do ((ens[i])) && BTN_OK[${ids[i]}]=1; total=$((total+${#labels[i]}+4)); done
+    ((${#ids[@]})) && total=$((total + 2*(${#ids[@]}-1)))
+    x=$(( (W-total)/2 )); s="${SP:0:x}"
+    for i in "${!ids[@]}"; do
+        if ((!ens[i])); then st="$B_DIS$C_DIM"
+        elif [[ $FOCUS == "${ids[i]}" ]]; then st="$B_FOC$C_DARK$BOLD"
+        elif [[ $HOVER == "btn:${ids[i]}" ]]; then st="$B_HOV$C_WHITE"
+        else st="$B_BTN$C_TXT"; fi
+        s+="$st  ${labels[i]}  $R  "
+        hit_add "btn:${ids[i]}" 26 "$x" $((x+${#labels[i]}+3))
+        x=$((x+${#labels[i]}+6))
+    done
+    REPLY=$s
+}
+
+render() { render_base; printf '%s' "$buf"; DIRTY=0; }
+
+# dialog on top; $1 title, $2 lines split by |, $3 focus index, $4 hover index, rest: labels
+modal_draw() {
+    local title=$1 msg=$2 foc=$3 hov=$4; shift 4
+    local labels=("$@") lines ox=$(( (W-MW)/2 )) r=5 l i total=0 x s st
+    IFS='|' read -ra lines <<< "$msg"
+    rep '─' $((MW-5-${#title})); atc $r "$ox" "$B_MODAL$C_ACC╭─ $BOLD$C_WHITE$title$R$B_MODAL$C_ACC $REPLY╮"; ((r++))
+    atc $r "$ox" "$B_MODAL$C_ACC│${SP:0:MW-2}│"; ((r++))
+    for l in "${lines[@]}"; do
+        trunc "$l" $((MW-6)); l=$REPLY
+        atc $r "$ox" "$B_MODAL$C_ACC│  $C_TXT$l${SP:0:MW-4-${#l}}$C_ACC│"; ((r++))
+    done
+    atc $r "$ox" "$B_MODAL$C_ACC│${SP:0:MW-2}│"; ((r++))
+    if ((${#labels[@]})); then
+        for l in "${labels[@]}"; do total=$((total+${#l}+4)); done
+        total=$((total + 2*(${#labels[@]}-1)))
+        x=$(( (MW-2-total)/2 )); s="$B_MODAL${SP:0:x}"
+        for i in "${!labels[@]}"; do
+            if ((i == foc)); then st="$B_FOC$C_DARK$BOLD"; elif ((i == hov)); then st="$B_HOV$C_WHITE"; else st="$B_BTN$C_TXT"; fi
+            s+="$st  ${labels[i]}  $B_MODAL  "
+            hit_add "m:$i" $r $((ox+1+x)) $((ox+1+x+${#labels[i]}+3))
+            x=$((x+${#labels[i]}+6))
+        done
+        atc $r "$ox" "$B_MODAL$C_ACC│$s$B_MODAL${SP:0:MW-2-x}$C_ACC│"; ((r++))
+        atc $r "$ox" "$B_MODAL$C_ACC│${SP:0:MW-2}│"; ((r++))
+    fi
+    rep '─' $((MW-2)); atc $r "$ox" "$B_MODAL$C_ACC╰$REPLY╯"
+
+}
+
+# ============================================================== UI: input ==
+read_input() {
+    local c s="" ord
+    KEY=none
+    IFS= read -rsn1 -t "$1" c; local rc=$?
+    ((rc > 128 || rc == 1)) && return
+    if [[ -z $c ]]; then KEY=enter; return; fi
+    if [[ $c == $'\e' ]]; then
+        if ! IFS= read -rsn1 -t 0.01 c; then KEY=esc; return; fi
+        if [[ $c == '[' || $c == 'O' ]]; then
+            while IFS= read -rsn1 -t 0.01 c; do
+                s+=$c; printf -v ord '%d' "'$c"; ((ord >= 64 && ord <= 126)) && break
+            done
+            case $s in
+                A) KEY=up;; B) KEY=down;; C) KEY=right;; D) KEY=left;; Z) KEY=btab;;
+                '<'*[Mm]) KEY="mouse:${s:1}";;
+            esac
+        else KEY=esc; fi
+        return
+    fi
+    case $c in
+        $'\t') KEY=tab;;
+        $'\x7f'|$'\b') KEY=backspace;;
+        *) KEY="char:$c";;
+    esac
+}
+
+parse_mouse() {   # KEY=mouse:b;x;yM → MB MX MY MREL
+    local t=${KEY#mouse:}
+    MREL=0; [[ ${t: -1} == m ]] && MREL=1
+    t=${t%?}; MB=${t%%;*}; t=${t#*;}; MX=${t%%;*}; MY=${t#*;}
+}
+
+# $1 title, $2 body (lines split by |), then "id:Label"… ; Esc/Ctrl+C = last option; result in REPLY
+ask() {
+    local title=$1 msg=$2; shift 2
+    local ids=() labels=() a foc=0 hov=-1 n prev=$STATE i redraw=1
+    for a; do ids+=("${a%%:*}"); labels+=("${a#*:}"); done
+    n=${#ids[@]}; STATE=modal
+    while :; do
+        ((RESIZED)) && { RESIZED=0; layout; redraw=1; }
+        if ((redraw)); then
+            render_base; ((SMALL)) || modal_draw "$title" "$msg" "$foc" "$hov" "${labels[@]}"
+            printf '%s' "$buf"; redraw=0
+        fi
+        read_input 0.2
+        ((INTR)) && { INTR=0; REPLY=${ids[n-1]}; break; }
+        case $KEY in
+            none) continue ;;
+            left|btab|up) foc=$(( (foc-1+n)%n )) ;;
+            right|tab|down) foc=$(( (foc+1)%n )) ;;
+            enter|"char: ") REPLY=${ids[foc]}; break ;;
+            esc) REPLY=${ids[n-1]}; break ;;
+            char:*)
+                a=${KEY#char:}; a=${a,,}
+                for i in "${!labels[@]}"; do
+                    local first=${labels[i]:0:1}
+                    [[ ${first,,} == "$a" ]] && { REPLY=${ids[i]}; break 2; }
+                done ;;
+            mouse:*)
+                parse_mouse; hit_at "$MX" "$MY" "m:"
+                local h=-1; [[ -n $REPLY ]] && h=${REPLY#m:}
+                if (( MB & 32 )); then ((h != hov)) && { hov=$h; redraw=1; }; continue; fi
+                if (( MB == 0 && !MREL && h >= 0 )); then REPLY=${ids[h]}; break; fi ;;
+        esac
+        redraw=1
+    done
+    STATE=$prev; HOVER=""; DIRTY=1
+}
+
+# text field for the path (readline: editing, Tab completion), $1 default value
+input_path() {
+    local prev=$STATE rc ox=$(( (W-MW)/2 ))
+    STATE=modal
+    render_base
+    modal_draw "${T[path_title]}" "${T[path_help]}" -1 -1
+    printf '%s' "$buf"
+    local row=$((TOP + 5 + 5)) col=$((X0 + ox + 2))
+    printf '\e[%d;%dH%s%s%s' "$row" "$col" "$B_INPUT" "${SP:0:MW-4}" "$R"
+    mouse_off; stty "$STTY_SAVE"; printf '\e[?25h\e[%d;%dH%s%s' "$row" "$col" "$B_INPUT" "$C_WHITE"
+    INTR=0
+    IFS= read -r -e -i "$1" REPLY; rc=$?
+    printf '\e[0m\e[?25l\e[?1003h\e[?1006h'; stty -echo -icanon min 1 time 0
+    STATE=$prev; layout
+    if ((rc != 0 || INTR)); then INTR=0; return 1; fi
+    return 0
+}
+
+# ========================================================= background jobs ==
+run_busy() {   # $1 message, $2 glass animation (scan/empty), rest: command
+    BUSY_MSG=$1; local prev=$STATE pg=$GLASS; GLASS=$2; shift 2
+    STATE=busy; rm -f "$WORKDIR/stage"
+    "$@" & BG_PID=$!
+    while kill -0 "$BG_PID" 2>/dev/null; do
+        ((RESIZED)) && { RESIZED=0; layout; }
+        [[ -s $WORKDIR/stage ]] && BUSY_MSG=$(<"$WORKDIR/stage")
+        render; read_input 0.07
+        if ((INTR)) || [[ $KEY == char:q ]]; then exit 130; fi
+    done
+    wait "$BG_PID"; local rc=$?
+    BG_PID=""; STATE=$prev; GLASS=$pg; DIRTY=1
+    return $rc
+}
+
+detect_job() {
+    if ((DEMO)); then
+        printf '%s\n' "$DEMO_DEVICES" > "$WORKDIR/L"
+        printf '%s\n' "$DEMO_OPTIONS" > "$WORKDIR/A"
+        sleep 0.6
+    else
+        scanimage -L > "$WORKDIR/L" 2>&1
+        parse_devices "$WORKDIR/L" "$OPT_DEVICE" || exit 1
+        scanimage -d "$DEV" -A > "$WORKDIR/A" 2>&1
+    fi
+    ((HAS_OCR)) && { ocr_pick_lang "$OCR_LANG"; printf '%s\n' "$REPLY" > "$WORKDIR/ocrlang"; }
+    exit 0
+}
+
+load_options() {
+    parse_devices "$WORKDIR/L" "$OPT_DEVICE"
+    ((DEMO)) && DEV_NAME=${T[demo_name]}
+    parse_options "$WORKDIR/A"
+    [[ -s $WORKDIR/ocrlang ]] && OCR_LANG=$(<"$WORKDIR/ocrlang")
+    pick_mode "${OPT_MODE:-Color}" "${MODES[@]}"; MODE=$REPLY
+    nearest_dpi "${OPT_DPI:-300}" "${DPIS[@]}"; DPI=$REPLY
+    SRC=""
+    if ((${#SOURCES[@]})); then pick_source "$OPT_SOURCE" "$SRC_DEFAULT" "${SOURCES[@]}"; SRC=$REPLY; fi
+    set_hint
+}
+
+cycle() {   # $1 mode|dpi|src, $2 +1/-1
+    local name
+    case $1 in mode) name=MODES ;; dpi) name=DPIS ;; src) name=SOURCES ;; esac
+    local -n arr=$name
+    local cur i n=${#arr[@]}
+    ((n)) || return
+    case $1 in mode) cur=$MODE ;; dpi) cur=$DPI ;; src) cur=$SRC ;; esac
+    for i in "${!arr[@]}"; do [[ ${arr[i]} == "$cur" ]] && break; done
+    i=$(( (i + $2 + n) % n ))
+    case $1 in
+        mode) MODE=${arr[i]}; mode_label "$MODE"; t st_mode "$REPLY"; set_status info "$REPLY" ;;
+        dpi)  DPI=${arr[i]}; t st_dpi "$DPI"; set_status info "$REPLY" ;;
+        src)  SRC=${arr[i]}; source_label "$SRC"
+              if is_adf "$SRC"; then t st_src_adf "$REPLY"; else t st_src "$REPLY"; fi
+              set_status info "$REPLY"; set_hint ;;
+    esac
+}
+
+toggle_ocr() {
+    if ((!HAS_OCR)); then t st_ocr_na; set_status warn "$REPLY"; return; fi
+    OCR=$((!OCR))
+    if ((OCR)); then t st_ocr_on "$OCR_LANG"; else t st_ocr_off; fi
+    set_status info "$REPLY"
+}
+
+scan_runner() { if ((DEMO)); then demo_scan "$@"; else scanimage "$@"; fi; }
+
+start_scan() {
+    ((SEQ++))
+    SCAN_LOG="$WORKDIR/scan.log"; : > "$SCAN_LOG"
+    local opt=(--mode "$MODE" --resolution "$DPI" --format=tiff -p)
+    ((DEMO)) || opt=(-d "$DEV" "${opt[@]}")
+    ((HAS_DEPTH)) && ! is_bw_mode "$MODE" && opt+=(--depth 8)   # tiff2pdf can't do 16-bit
+    [[ -n $SRC ]] && opt+=(--source "$SRC")
+    BATCH=0 BATCH_N=0
+    if is_adf "$SRC"; then
+        BATCH=1; printf -v BATCH_PAT '%s/b%05d_%%04d.tif' "$WORKDIR" "$SEQ"
+        opt+=("--batch=$BATCH_PAT")
+        t st_scanning_adf
+    else
+        printf -v SCAN_OUT '%s/p%05d.tif' "$WORKDIR" "$SEQ"
+        opt+=(-o "$SCAN_OUT")
+        t st_scanning $(( ${#PAGES[@]}+1 ))
+    fi
+    set_status info "$REPLY"
+    scan_runner "${opt[@]}" 2>"$SCAN_LOG" </dev/null &
+    SCAN_PID=$!
+    STATE=scanning; PROG=-1; CANCELLED=0; LAST_OK=0; now_us; SCAN_T0=$NOW; gen_doc; FOCUS=cancel
+}
+
+batch_files() {   # → BFILES (finished or in-progress page files of the current batch)
+    local g=${BATCH_PAT%\%04d.tif}
+    shopt -s nullglob; BFILES=("$g"*.tif); shopt -u nullglob
+}
+
+scan_error_line() {
+    local err
+    err=$(tr '\r' '\n' < "$SCAN_LOG" | grep -v '^Progress' | grep -v -E '^Scann(ing|ed) page' | grep -v '^[[:space:]]*$' | tail -n1)
+    REPLY=$err
+}
+
+poll_scan() {
+    if kill -0 "$SCAN_PID" 2>/dev/null; then
+        local d rest
+        d=$(tail -c 80 "$SCAN_LOG" 2>/dev/null); rest=${d##*Progress: }
+        if [[ $rest != "$d" && $rest =~ ^([0-9]+)\.([0-9]) ]]; then
+            local p=$(( 10#${BASH_REMATCH[1]}*10 + 10#${BASH_REMATCH[2]} ))
+            ((p > 1000)) && p=1000
+            if ((p > 0 && PROG <= 0)) || ((p < PROG - 300)); then now_us; PROG_T0=$NOW; fi   # new page restarts ETA
+            PROG=$p
+        fi
+        if ((BATCH)); then batch_files; ((${#BFILES[@]} != BATCH_N)) && { BATCH_N=${#BFILES[@]}; gen_doc; }; fi
+        if ((CANCELLED)); then now_us; (( NOW-CANCEL_T > 4000000 )) && kill -KILL "$SCAN_PID" 2>/dev/null; fi
+        return
+    fi
+    wait "$SCAN_PID"; local rc=$?
+    SCAN_PID=""; now_us; local dt=$((NOW-SCAN_T0))
+    STATE=idle; FOCUS=scan; DIRTY=1
+    if ((BATCH)); then finish_batch "$rc" "$dt"; return; fi
+    if ((CANCELLED)); then
+        rm -f "$SCAN_OUT"; PROG=0; GLASS=empty; ((${#PAGES[@]})) && GLASS=paper
+        t st_cancelled; set_status warn "$REPLY"
+    elif ((rc == 0)) && [[ -s $SCAN_OUT ]]; then
+        file_size "$SCAN_OUT"; local sz=$REPLY
+        PAGES+=("$SCAN_OUT"); SIZES+=("$sz"); GLASS=paper; PROG=1000; LAST_OK=1
+        fmt_size "$sz"; local s1=$REPLY; fmt_time "$dt"
+        t st_page_ok "${#PAGES[@]}" "$s1" "$REPLY"; set_status ok "$REPLY"
+    else
+        rm -f "$SCAN_OUT"; PROG=0; GLASS=empty; ((${#PAGES[@]})) && GLASS=paper
+        scan_error_line; local err=$REPLY
+        [[ -n $err ]] || { t exit_code "$rc"; err=$REPLY; }
+        t st_scan_err "$err"; set_status err "$REPLY"
+    fi
+}
+
+# After `scanimage --batch` ends: keep every complete page (on cancel: only those reported as finished).
+finish_batch() {
+    local rc=$1 dt=$2 f n kept=() tot=0
+    batch_files
+    for f in "${BFILES[@]}"; do
+        n=${f##*_}; n=$((10#${n%.tif}))
+        if ((CANCELLED)); then
+            grep -q "Scanned page $n\." "$SCAN_LOG" && [[ -s $f ]] && { kept+=("$f"); continue; }
+        else
+            [[ -s $f ]] && { kept+=("$f"); continue; }
+        fi
+        rm -f "$f"
+    done
+    rm -f "${BATCH_PAT%\%04d.tif}"*.part 2>/dev/null
+    for f in "${kept[@]}"; do file_size "$f"; PAGES+=("$f"); SIZES+=("$REPLY"); tot=$((tot+REPLY)); done
+    BATCH=0 BATCH_N=0
+    if ((${#kept[@]})); then
+        GLASS=paper; PROG=1000; LAST_OK=1
+        plural "${#kept[@]}"; local word=$REPLY
+        if ((CANCELLED)); then t st_cancelled_kept "${#kept[@]}" "$word"; set_status warn "$REPLY"
+        else fmt_size "$tot"; t st_batch_ok "${#kept[@]}" "$word" "$REPLY" "${#PAGES[@]}"; set_status ok "$REPLY"; fi
+        return
+    fi
+    PROG=0; GLASS=empty; ((${#PAGES[@]})) && GLASS=paper
+    if ((CANCELLED)); then t st_cancelled; set_status warn "$REPLY"; return; fi
+    scan_error_line; local err=$REPLY
+    if [[ ${err,,} == *"out of documents"* || ${err,,} == *"no docs"* || ${err,,} == *"feeder"* || -z $err ]]; then
+        t st_feeder_empty; set_status err "$REPLY"
+    else
+        t st_scan_err "$err"; set_status err "$REPLY"
+    fi
+}
+
+delete_page() {
+    local i=$1
+    rm -f "${PAGES[i]}"
+    PAGES=("${PAGES[@]:0:i}" "${PAGES[@]:i+1}"); SIZES=("${SIZES[@]:0:i}" "${SIZES[@]:i+1}")
+    ((${#PAGES[@]})) || { GLASS=empty; LAST_OK=0; PROG=0; }
+    t st_deleted $((i+1)) "${#PAGES[@]}"; set_status info "$REPLY"
+}
+
+# background job: build PDF, optionally OCR it. exit 0 ok · 3 saved but OCR failed · 1 error
+save_job() {
+    local target=$1 bw=0 pdf="$WORKDIR/out.pdf"
+    is_bw_mode "$MODE" && bw=1
+    build_pdf "$pdf" "$JPEG_QUALITY" "$bw" "${PAGES[@]}" || exit 1
+    if ((OCR)); then
+        printf '%s' "${T[busy_ocr]}" > "$WORKDIR/stage"
+        if ocrmypdf -q -l "$OCR_LANG" --output-type pdf "$pdf" "$WORKDIR/ocr.pdf" 2>"$WORKDIR/ocr.log"; then
+            cp -f "$WORKDIR/ocr.pdf" "$target" || exit 1; exit 0
+        fi
+        cp -f "$pdf" "$target" || exit 1; exit 3
+    fi
+    cp -f "$pdf" "$target" || exit 1
+    exit 0
+}
+
+save_pdf() {
+    local def target warn np=${#PAGES[@]} word rc
+    plural "$np"; word=$REPLY
+    if [[ -n $OUT_DIR ]]; then def=$OUT_DIR; else documents_dir; def=$REPLY; fi
+    def="$def/${T[file_prefix]}_$(date +%Y-%m-%d_%H%M%S).pdf"
+    while :; do
+        input_path "$def" || { t st_save_cancel; set_status info "$REPLY"; return; }
+        target=${REPLY:-$def}; target=${target/#\~/$HOME}
+        [[ $target == /* ]] || target="$PWD/$target"
+        [[ ${target,,} == *.pdf ]] || target+=".pdf"
+        warn=""
+        if [[ -d $target ]]; then
+            t is_dir "$target"
+            ask "${T[oops]}" "$REPLY" "edit:${T[fix]}" "cancel:${T[cancel]}"
+            [[ $REPLY == edit ]] && { def=$target; continue; }
+            t st_save_cancel; set_status info "$REPLY"; return
+        fi
+        [[ -e $target ]] && warn=${T[overwrite]}
+        nice_path "$target"; trunc_left "$REPLY" $((MW-6))
+        t save_body "$np" "$word" "$REPLY" "$warn"
+        ask "${T[save_q]}" "$REPLY" "ok:${T[save]}" "edit:${T[edit_path]}" "cancel:${T[cancel]}"
+        case $REPLY in
+            ok) break ;;
+            edit) def=$target ;;
+            *) t st_save_cancel; set_status info "$REPLY"; return ;;
+        esac
+    done
+    if ! mkdir -p "$(dirname "$target")" 2>/dev/null; then t mkdir_err "$(dirname "$target")"; set_status err "$REPLY"; return; fi
+    t busy_pdf "$np" "$word"
+    run_busy "$REPLY" scan save_job "$target"; rc=$?
+    if ((rc != 0 && rc != 3)); then t pdf_err; set_status err "$REPLY"; return; fi
+    local size note=""
+    file_size "$target"; fmt_size "$REPLY"; size=$REPLY
+    ((OCR && rc == 0)) && note=${T[ocr_note]}
+    ((rc == 3)) && note=${T[ocr_failed]}
+    local shown; nice_path "$target"; trunc_left "$REPLY" $((MW-6)); shown=$REPLY
+    local op; opener; op=$REPLY
+    local opts=("new:${T[new_doc]}" "quit:${T[quit]}")
+    [[ -n $op ]] && opts=("open:${T[open_pdf]}" "${opts[@]}")
+    while :; do
+        t saved_body "$shown" "$np" "$word" "$size" "$note"
+        ask "${T[saved_t]}" "$REPLY" "${opts[@]}"
+        case $REPLY in
+            open) $op "$target" >/dev/null 2>&1 & disown; opts=("new:${T[new_doc]}" "quit:${T[quit]}") ;;
+            quit) exit 0 ;;
+            *) break ;;
+        esac
+    done
+    rm -f "${PAGES[@]}"; PAGES=(); SIZES=(); GLASS=empty; PROG=0; LAST_OK=0; FOCUS=scan
+    t st_saved "$shown"; set_status ok "$REPLY"
+}
+
+quit_req() {
+    if ((${#PAGES[@]})); then
+        t quit_body "${#PAGES[@]}"
+        ask "${T[quit_q]}" "$REPLY" "stay:${T[stay]}" "save:${T[save_pdf]}" "quit:${T[quit_nosave]}"
+        case $REPLY in quit) exit 0;; save) save_pdf;; esac
+    else
+        exit 0
+    fi
+}
+
+do_action() {
+    case $1 in
+        scan)   [[ $STATE == idle ]] && start_scan ;;
+        cancel) if [[ $STATE == scanning ]] && ((!CANCELLED)); then
+                    CANCELLED=1; now_us; CANCEL_T=$NOW; kill -TERM "$SCAN_PID" 2>/dev/null
+                    t st_stopping; set_status warn "$REPLY"
+                fi ;;
+        undo)   ((${#PAGES[@]})) && delete_page $(( ${#PAGES[@]}-1 )) ;;
+        save)   ((${#PAGES[@]})) && save_pdf ;;
+        quit)   quit_req ;;
+    esac
+    DIRTY=1
+}
+
+focus_move() {
+    local n=${#BTN_IDS[@]} i j cur=0
+    ((n)) || return
+    for i in "${!BTN_IDS[@]}"; do [[ ${BTN_IDS[i]} == "$FOCUS" ]] && cur=$i; done
+    for ((j=1; j<=n; j++)); do
+        i=$(( (cur + $1*j + n*j) % n ))
+        [[ -n ${BTN_OK[${BTN_IDS[i]}]:-} ]] && { FOCUS=${BTN_IDS[i]}; DIRTY=1; return; }
+    done
+}
+
+handle_mouse() {
+    parse_mouse; hit_at "$MX" "$MY"; local id=$REPLY
+    if (( MB & 32 )); then [[ $id != "$HOVER" ]] && { HOVER=$id; DIRTY=1; }; return; fi
+    ((MREL)) && return
+    if [[ $STATE == scanning ]]; then [[ $MB == 0 && $id == btn:cancel ]] && do_action cancel; return; fi
+    [[ $STATE == idle ]] || return
+    case "$MB:$id" in
+        0:btn:*)  id=${id#btn:}; [[ -n ${BTN_OK[$id]:-} ]] && { FOCUS=$id; do_action "$id"; } ;;
+        0:mode|64:mode) cycle mode 1 ;;   2:mode|65:mode) cycle mode -1 ;;
+        0:dpi|64:dpi)   cycle dpi 1 ;;    2:dpi|65:dpi)   cycle dpi -1 ;;
+        0:src|64:src)   cycle src 1 ;;    2:src|65:src)   cycle src -1 ;;
+        0:ocr|2:ocr)    toggle_ocr ;;
+        0:page:*)
+            local i=${id#page:}
+            t del_q $((i+1)); local q=$REPLY
+            ask "$q" "${T[del_body]}" "del:${T[del]}" "cancel:${T[cancel]}"
+            [[ $REPLY == del ]] && delete_page "$i" ;;
+    esac
+    DIRTY=1
+}
+
+handle_key() {
+    case $KEY in
+        none) return ;;
+        mouse:*) handle_mouse; return ;;
+    esac
+    if [[ $STATE == scanning ]]; then
+        case $KEY in esc|char:c|char:C|char:q) do_action cancel ;; esac
+        return
+    fi
+    case $KEY in
+        enter|"char: ") [[ -n ${BTN_OK[$FOCUS]:-} ]] && do_action "$FOCUS" ;;
+        left|btab|up)   focus_move -1 ;;
+        right|tab|down) focus_move 1 ;;
+        char:s|char:S)  do_action scan ;;
+        char:u|char:U|backspace) do_action undo ;;
+        char:k|char:K|char:w|char:W) do_action save ;;
+        char:q|char:Q|esc) do_action quit ;;
+        char:m)         cycle mode 1 ;;   char:M) cycle mode -1 ;;
+        char:d|char:+)  cycle dpi 1 ;;    char:D|char:-) cycle dpi -1 ;;
+        char:f)         cycle src 1 ;;    char:F) cycle src -1 ;;
+        char:o|char:O)  toggle_ocr ;;
+    esac
+}
+
+# ===================================================================== main ==
+die() { printf 'docscan: %s\n' "$1" >&2; exit "${2:-2}"; }
+
+main() {
+    local list=0 want_doctor=0 want_deps=0 want_ocr_deps=0 lang_opt=""
+    OPT_DEVICE=${DOCSCAN_DEVICE:-${SCAN_DEVICE:-}}
+    OPT_MODE=${DOCSCAN_MODE:-${SCAN_MODE:-}}
+    OPT_DPI=${DOCSCAN_DPI:-${SCAN_DPI:-}}
+    OPT_SOURCE=${DOCSCAN_SOURCE:-}
+    OUT_DIR=${DOCSCAN_OUTPUT_DIR:-}
+    JPEG_QUALITY=${DOCSCAN_JPEG_QUALITY:-${JPEG_QUALITY:-85}}
+    OCR=${DOCSCAN_OCR:-0}; [[ $OCR == 1 || ${OCR,,} == true || ${OCR,,} == yes ]] && OCR=1 || OCR=0
+    OCR_LANG=${DOCSCAN_OCR_LANG:-}
+
+    while (($#)); do
+        case $1 in
+            -d|--device)       OPT_DEVICE=${2:?missing value for $1}; shift ;;
+            -m|--mode)         OPT_MODE=${2:?missing value for $1}; shift ;;
+            -r|--resolution)   OPT_DPI=${2:?missing value for $1}; shift ;;
+            -s|--source)       OPT_SOURCE=${2:?missing value for $1}; shift ;;
+            -o|--output-dir)   OUT_DIR=${2:?missing value for $1}; shift ;;
+            -q|--jpeg-quality) JPEG_QUALITY=${2:?missing value for $1}; shift ;;
+            --ocr)             OCR=1; want_ocr_deps=1 ;;
+            --no-ocr)          OCR=0 ;;
+            --ocr-lang)        OCR_LANG=${2:?missing value for $1}; shift ;;
+            --lang)            lang_opt=${2:?missing value for $1}; shift ;;
+            --demo)            DEMO=1 ;;
+            -L|--list)         list=1 ;;
+            --doctor)          want_doctor=1 ;;
+            --deps-command)    want_deps=1 ;;
+            -h|--help)         usage; exit 0 ;;
+            -V|--version)      echo "docscan $DOCSCAN_VERSION"; exit 0 ;;
+            --device=*|--mode=*|--resolution=*|--source=*|--output-dir=*|--jpeg-quality=*|--ocr-lang=*|--lang=*)
+                               set -- "${1%%=*}" "${1#*=}" "${@:2}"; continue ;;
+            *)                 die "unknown option: $1 (see docscan --help)" ;;
+        esac
+        shift
+    done
+    if ! [[ $JPEG_QUALITY =~ ^[0-9]+$ ]] || ((JPEG_QUALITY > 100)); then die "--jpeg-quality must be 0–100"; fi
+    [[ -z $OPT_DPI || $OPT_DPI =~ ^[0-9]+$ ]] || die "--resolution must be a number"
+    [[ -n $OUT_DIR ]] && OUT_DIR=${OUT_DIR/#\~/$HOME}
+
+    i18n_load "$lang_opt"
+    [[ -n $OCR_LANG ]] || { if [[ $UI_LANG == pl ]]; then OCR_LANG=pol+eng; else OCR_LANG=eng; fi; }
+
+    if ((want_deps)); then
+        os_info; if ((want_ocr_deps)); then deps_command all; else deps_command base; fi
+        [[ -n $REPLY ]] || exit 1
+        echo "$REPLY"; exit 0
+    fi
+    if ((want_doctor)); then doctor; exit $?; fi
+    if ((list)); then
+        have scanimage || die "scanimage not found — run: docscan --doctor" 1
+        scanimage -L 2>/dev/null | sed -n "s/^device \`\([^']*\)' is a \(.*\)/\1\t\2/p" | grep -v '^v4l'
+        exit 0
+    fi
+
+    [[ -t 0 && -t 1 ]] || { t no_tty; die "$REPLY" 1; }
+    if ((!DEMO)); then
+        have scanimage || die "scanimage (SANE) not found — run: docscan --doctor" 1
+    fi
+    pdf_backend; [[ -n $REPLY ]] || die "no PDF backend (tiff2pdf, img2pdf or ImageMagick) — run: docscan --doctor" 1
+    have ocrmypdf && HAS_OCR=1
+    ((HAS_OCR)) || OCR=0
+    have stty || die "stty not found" 1
+    ensure_utf8 || die "no UTF-8 locale available (install one, e.g. C.UTF-8)" 1
+
+    WORKDIR=$(mktemp -d "${TMPDIR:-/tmp}/docscan.XXXXXX") || die "cannot create a temporary directory" 1
+    STTY_SAVE=$(stty -g)
+    trap cleanup EXIT
+    trap 'INTR=1' INT
+    trap 'RESIZED=1' WINCH
+    trap 'exit 143' TERM HUP
+
+    ui_init
+    gen_doc
+    term_on
+    layout
+    while ! run_busy "${T[searching]}" empty detect_job; do
+        ask "${T[noscan_t]}" "${T[noscan_body]}" "retry:${T[retry]}" "quit:${T[quit]}"
+        [[ $REPLY == quit ]] && exit 0
+    done
+    load_options
+    t st_start; set_status info "$REPLY"
+    ((OCR)) && { t st_ocr_on "$OCR_LANG"; set_status info "$REPLY"; }
+
+    while :; do
+        ((RESIZED)) && { RESIZED=0; layout; }
+        if [[ $STATE == scanning ]] || ((DIRTY)); then render; fi
+        if [[ $STATE == scanning ]]; then read_input 0.06; else read_input 0.25; fi
+        if ((INTR)); then
+            INTR=0
+            if [[ $STATE == scanning ]]; then do_action cancel; else do_action quit; fi
+        fi
+        handle_key
+        [[ $STATE == scanning ]] && poll_scan
+    done
+}
+
+# Run only when executed, not when sourced (the test suite sources this file).
+if [[ ${BASH_SOURCE[0]} == "$0" ]]; then
+    main "$@"
+fi

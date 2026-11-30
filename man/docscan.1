@@ -1,0 +1,127 @@
+.TH DOCSCAN 1 "November 2026" "docscan 1.0.0" "User Commands"
+.SH NAME
+docscan \- scan paper to PDF from the terminal
+.SH SYNOPSIS
+.B docscan
+[\fIoptions\fR]
+.SH DESCRIPTION
+.B docscan
+is an interactive terminal application that scans sheets of paper one by one
+(or a whole stack through an automatic document feeder) and saves them as a
+single PDF. It shows an animated scanner with live progress, supports the mouse,
+lets you remove pages before saving and can make the PDF searchable with OCR.
+.PP
+It talks to scanners through SANE
+.RB ( scanimage (1)),
+so it works with any scanner SANE supports, including driverless network
+scanners via sane-airscan.
+.SH OPTIONS
+.TP
+.BR \-d ", " \-\-device " " \fIDEV\fR
+SANE device name. Default: the first scanner found (webcams are skipped).
+See
+.BR \-\-list .
+.TP
+.BR \-m ", " \-\-mode " " \fIMODE\fR
+Starting scan mode, e.g. Color, Gray, Lineart. Default: Color.
+.TP
+.BR \-r ", " \-\-resolution " " \fIDPI\fR
+Starting resolution; the nearest one supported by the scanner is used. Default: 300.
+.TP
+.BR \-s ", " \-\-source " " \fISRC\fR
+Starting source, e.g. Flatbed or ADF; the word \fBadf\fR picks the first feeder source.
+.TP
+.BR \-o ", " \-\-output\-dir " " \fIDIR\fR
+Default folder offered when saving. Default: the XDG Documents folder.
+.TP
+.BR \-q ", " \-\-jpeg\-quality " " \fIN\fR
+JPEG quality of images inside the PDF, 1\(en100; 0 stores pages losslessly. Default: 85.
+.TP
+.BR \-\-ocr ", " \-\-no\-ocr
+Turn OCR on or off at start (it can be toggled in the app). Requires
+.BR ocrmypdf (1).
+.TP
+.BR \-\-ocr\-lang " " \fILANGS\fR
+Tesseract languages joined with +, e.g. eng+deu. Default: derived from the
+interface language; languages that are not installed are skipped.
+.TP
+.BR \-\-lang " " \fBen\fR|\fBpl\fR
+Interface language. Default: from the locale.
+.TP
+.B \-\-demo
+Run with a simulated scanner (flatbed and a three-page feeder). No hardware needed.
+.TP
+.BR \-L ", " \-\-list
+List scanners and exit.
+.TP
+.B \-\-doctor
+Check dependencies, terminal and scanners, and print the install command for
+anything that is missing on this distribution.
+.TP
+.B \-\-deps\-command
+Print the dependency install command for this system (add \fB\-\-ocr\fR to include OCR).
+.TP
+.BR \-h ", " \-\-help
+Show help.
+.TP
+.BR \-V ", " \-\-version
+Show version.
+.SH KEYS
+.TP
+.B Enter
+Scan (or activate the focused button).
+.TP
+.B u
+Undo: remove the last page.
+.TP
+.BR w ", " k
+Save the PDF.
+.TP
+.BR m " / " M
+Next / previous scan mode.
+.TP
+.BR d " / " D
+Next / previous resolution.
+.TP
+.BR f " / " F
+Next / previous source (flatbed, feeder, duplex).
+.TP
+.B o
+Toggle OCR.
+.TP
+.BR q ", " Esc
+Quit (asks when there are unsaved pages). While scanning: stop the scan.
+.PP
+The mouse works everywhere: click buttons and settings (right-click or wheel cycles
+backwards), click a page number to remove that page.
+.SH ENVIRONMENT
+.TP
+.B DOCSCAN_DEVICE, DOCSCAN_MODE, DOCSCAN_DPI, DOCSCAN_SOURCE, DOCSCAN_OUTPUT_DIR, DOCSCAN_JPEG_QUALITY
+Defaults for the options of the same name.
+.TP
+.B DOCSCAN_OCR
+Set to 1 to start with OCR on.
+.TP
+.B DOCSCAN_OCR_LANG, DOCSCAN_LANG
+OCR and interface languages.
+.TP
+.B NO_COLOR
+Disables colours in \fB\-\-doctor\fR output.
+.SH REQUIREMENTS
+bash 5 or newer,
+.BR scanimage (1)
+from SANE, and one PDF backend:
+.BR tiffcp "(1) + " tiff2pdf (1)
+(preferred),
+.BR img2pdf (1)
+or ImageMagick. Optional:
+.BR ocrmypdf (1).
+A terminal with 256 colours and a UTF-8 locale, at least 64\(mu30 characters.
+.SH EXIT STATUS
+0 on success, 1 when a requirement is missing, 2 on invalid usage, 130 when interrupted.
+.SH SEE ALSO
+.BR scanimage (1),
+.BR sane (7),
+.BR ocrmypdf (1)
+.PP
+https://github.com/janlis-ff/docscan

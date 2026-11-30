@@ -1,0 +1,8 @@
+All options specific to device `fujitsu:fi-6130dj:12345':
+  Standard:
+    --source ADF Front|ADF Back|ADF Duplex [ADF Front]
+        Selects the scan source (such as a document-feeder).
+    --mode 24bit Color|True Gray|Black & White [Black & White]
+        Selects the scan mode (e.g., lineart, monochrome, or color).
+    --resolution 50..600dpi (in steps of 1) [300]
+        Sets the horizontal resolution of the scanned image.
